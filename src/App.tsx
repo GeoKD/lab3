@@ -29,6 +29,17 @@ import {
   dijkstraShortestPath,
 } from "./graph";
 import MenuItem from "./components/MenuItem";
+import {
+  SimEvent,
+  ActiveEvent,
+  PacketLogEntry,
+  TableUpdateEvent,
+  SimulationPlan,
+  generatePacketSize,
+  computeDuration,
+  routeWithExperience,
+  tableChangesFromPath
+} from "./simulationUtils";
 
 const PACKET_COLORS = [
   "#22d3ee",
@@ -56,49 +67,6 @@ const DEFAULT_CONNECTIONS: {
   { source: 0, target: 4, weight: 1 },
 ];
 
-interface SimEvent {
-  id: string;
-  packet: number;
-  from: number;
-  to: number;
-  startTime: number;
-  duration: number;
-  color: string;
-  type: "actual" | "clone";
-  cloneId?: string;
-  edgeKey: string;
-}
-
-interface ActiveEvent extends SimEvent {
-  progress: number;
-}
-
-interface PacketLogEntry {
-  packet: number;
-  algorithm: Algorithm;
-  method: TransferMode;
-  source: string;
-  destination: string;
-  size: number;
-  route: string[];
-  status: "delivered" | "dropped";
-  startTime: number;
-  endTime: number;
-  notes?: string;
-}
-
-interface TableUpdateEvent {
-  time: number;
-  changes: TableChange[];
-}
-
-interface SimulationPlan {
-  events: SimEvent[];
-  logs: PacketLogEntry[];
-  tableUpdates: TableUpdateEvent[];
-  totalTime: number;
-  tablesAfter: RoutingTables;
-}
 
 type SidebarTab =
   | "matrix"
@@ -117,102 +85,6 @@ const SIDEBAR_TAB_LABELS: Record<SidebarTab, string> = {
   tables: "Таблицы",
 };
 
-function generatePacketSize(base: number): number {
-  const variance = base * 0.3;
-  return Math.max(64, Math.round(base + (Math.random() - 0.5) * 2 * variance));
-}
-
-function computeDuration(
-  from: number,
-  to: number,
-  positions: { x: number; y: number }[],
-  edgeWeights: Map<string, number>
-): number {
-  const a = positions[from];
-  const b = positions[to];
-  if (!a || !b) return 1;
-  const distance = Math.hypot(a.x - b.x, a.y - b.y);
-  const weight = edgeWeights.get(edgeKey(from, to)) ?? 1;
-  return Math.max(0.45, (distance / SIM_SPEED) * Math.max(0.2, weight));
-}
-
-function routeWithExperience(
-  start: number,
-  goal: number,
-  neighbors: number[][],
-  nodes: Node[],
-  tables: RoutingTables
-): number[] | null {
-  if (start === goal) return [start];
-  const idToIdx = new Map(nodes.map((n) => [n.id, n.idx]));
-  const destId = nodes[goal]?.id;
-  if (!destId) return null;
-  const visited = new Set<number>([start]);
-  const path = [start];
-  let current = start;
-  const limit = Math.max(10, nodes.length * nodes.length);
-  for (let steps = 0; steps < limit; steps++) {
-    const nodeId = nodes[current]?.id;
-    if (!nodeId) return null;
-    const entry = tables[nodeId]?.[destId];
-    let next: number | null = null;
-    if (entry) {
-      const idx = idToIdx.get(entry.nextHop);
-      if (idx != null && neighbors[current].includes(idx)) {
-        next = idx;
-      }
-    }
-    if (next == null) {
-      const options = neighbors[current];
-      if (!options.length) return null;
-      const candidates = options.filter(
-        (nb) => !visited.has(nb) || nb === goal
-      );
-      const use = candidates.length ? candidates : options;
-      next = use[Math.floor(Math.random() * use.length)];
-    }
-    if (next == null) return null;
-    path.push(next);
-    if (next === goal) return path;
-    if (visited.has(next)) {
-      return null;
-    }
-    visited.add(next);
-    current = next;
-  }
-  return null;
-}
-
-function tableChangesFromPath(
-  path: number[],
-  nodes: Node[],
-  tables: RoutingTables
-): TableChange[] {
-  if (path.length < 2) return [];
-  const destIdx = path[path.length - 1];
-  const destId = nodes[destIdx]?.id;
-  if (!destId) return [];
-  const changes: TableChange[] = [];
-  for (let i = 0; i < path.length - 1; i++) {
-    const nodeIdx = path[i];
-    const nextIdx = path[i + 1];
-    const node = nodes[nodeIdx];
-    const next = nodes[nextIdx];
-    if (!node || !next) continue;
-    const hops = path.length - i - 1;
-    const existing = tables[node.id]?.[destId];
-    if (!existing || existing.hops > hops || existing.nextHop !== next.id) {
-      if (!tables[node.id]) tables[node.id] = {};
-      tables[node.id][destId] = { nextHop: next.id, hops };
-      changes.push({
-        nodeId: node.id,
-        destId,
-        entry: { nextHop: next.id, hops },
-      });
-    }
-  }
-  return changes;
-}
 
 export default function RoutingLab() {
   const [nodes, setNodes] = useState<Node[]>(() =>
@@ -249,7 +121,6 @@ export default function RoutingLab() {
 
   const sidebarTabs = useMemo<SidebarTab[]>(() => {
     const base: SidebarTab[] = [
-      "matrix",
       "adjacency",
       "graph",
       "simulation",
@@ -413,14 +284,14 @@ export default function RoutingLab() {
   } | null>(null);
 
   function onNodePointerDown(
-    e: React.PointerEvent<SVGCircleElement>,
+    e: React.PointerEvent<SVGElement>,
     id: string
   ) {
     e.preventDefault();
     e.stopPropagation();
     setMenu(null);
     dragState.current = { dragging: true, nodeId: id };
-    if (simRef.current?.sim) simRef.current.sim.alphaTarget(0.3).restart();
+    // Removed simulation alphaTarget/restart for static dragging
   }
 
   function clientToSvgPoint(
@@ -456,7 +327,7 @@ export default function RoutingLab() {
       node.fy = null;
     }
     dragState.current = { dragging: false, nodeId: null };
-    if (simRef.current?.sim) simRef.current.sim.alphaTarget(0);
+    // Removed simulation alphaTarget reset for static dragging
   }
 
   function onPointerUp() {
@@ -897,13 +768,12 @@ export default function RoutingLab() {
     if (source === target || source < 0 || target < 0) return;
     if (source >= nodes.length || target >= nodes.length) return;
     resetSimulation();
-    const s = Math.min(source, target);
-    const t = Math.max(source, target);
-    const key = edgeKey(s, t);
+    // Keep the direction as provided (directed edge)
+    const key = edgeKey(source, target);
     if (edges.some((e) => edgeKey(e.source, e.target) === key)) return;
     setEdges((prev) => [
       ...prev,
-      { id: uid("e"), source: s, target: t, weight },
+      { id: uid("e"), source, target, weight },
     ]);
   }
 
@@ -976,13 +846,13 @@ export default function RoutingLab() {
             s === t
           )
             continue;
-          const key = edgeKey(Math.min(s, t), Math.max(s, t));
+          const key = edgeKey(s, t);
           if (newEdges.some((e) => edgeKey(e.source, e.target) === key))
             continue;
           newEdges.push({
             id: uid("e"),
-            source: Math.min(s, t),
-            target: Math.max(s, t),
+            source: s,
+            target: t,
             weight: Number(ed?.weight) || 1,
           });
         }
@@ -1634,11 +1504,30 @@ export default function RoutingLab() {
         continue;
       }
       const weight = edge.weight ?? 1;
+      // For directed graphs each edge represents source -> target only
       data[source][target] = weight;
-      data[target][source] = weight;
     }
     return data;
   }, [nodes, edges]);
+
+  function onAdjacencyCellChange(i: number, j: number, value: string) {
+    const num = Number(value);
+    if (i === j || !Number.isFinite(num) || num < 0) return;
+    resetSimulation();
+    const existingEdge = edges.find((e) => e.source === i && e.target === j);
+    if (num === 0) {
+      if (existingEdge) {
+        handleRemoveEdge(edgeKey(i, j));
+      }
+    } else {
+      if (existingEdge) {
+        changeEdgeWeight(edges.indexOf(existingEdge), num);
+      } else {
+        // add directed edge i -> j
+        handleAddEdge(i, j, num);
+      }
+    }
+  }
 
   const adjacencyHeaders = useMemo(
     () => nodes.map((node) => node.id),
@@ -1649,44 +1538,560 @@ export default function RoutingLab() {
   const matrixColCount = matrix[0]?.length ?? 0;
   const adjacencySize = adjacencyMatrix.length;
 
-  return (
-    <div className="flex min-h-screen flex-col overflow-x-hidden bg-slate-900 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-950/70">
+    return (
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-[var(--color-bg)] text-[var(--color-text)]">
+      <header className=" bg-[var(--color-bg)] shadow-lg">
         <div className="mx-auto max-w-7xl px-6 py-4">
-          <h1 className="text-2xl font-semibold">
+          <h1 className="text-2xl font-bold text-primary text-center">
             Лабораторная работа №3 — Алгоритмы маршрутизации
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 font-semibold text-sm/30 text-[var(--color-accent)] text-center">
             Построение графа и визуализация перемещения пакетов для случайной,
             лавинной, фиксированной, адаптивной и опытной маршрутизации
           </p>
         </div>
       </header>
-      <main className="flex-1 min-h-0">
-        <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:px-8">
-          <section className="flex min-h-0 flex-1 flex-col rounded-2xl border border-slate-800 bg-slate-950/70">
-            <div className="border-b border-slate-800 px-6 py-4">
-              <h2 className="text-lg font-semibold">Редактор графа</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                ПКМ для контекстного меню · Перетаскивайте вершины
-              </p>
-              {edgeAddMode && (
-                <div className="mt-2 text-xs text-amber-300">
-                  {edgeAddMode.sourceIdx == null
-                    ? "Выберите вершину-источник, затем вершину-получатель для добавления ребра."
-                    : `Источник: ${
-                        nodes[edgeAddMode.sourceIdx]?.id ?? "—"
-                      }. Кликните по второй вершине или по источнику ещё раз для отмены.`}
-                </div>
-              )}
+      <nav className=" bg-[var(--color-bg)]">
+      <div className="flex justify-center">
+        <div className="flex gap-2 overflow-x-auto px-4 py-3 text-sm items-center justify-center bg-[var(--color-tabsgroup)] rounded-2xl">
+          {sidebarTabs.map((tab) => {
+            const active = sidebarTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setSidebarTab(tab)}
+                className={`shrink-0 rounded-md px-3 py-2 transition ${
+                  active
+                    ? "bg-primary text-white shadow-lg"
+                    : "bg-[var(--color-panel)] text-[var(--color-menu-text)] hover:bg-[var(--color-panel)]"
+                }`}
+              >
+                {SIDEBAR_TAB_LABELS[tab]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      </nav>
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 flex-grid gap-6 px-4 py-6 sm:px-6 lg:flex-grid lg:px-8">
+        <aside className="flex min-h-0 w-full flex-col overflow-hidden rounded-4xl border border-[var(--color-borders)] bg-[var(--color-panel)] lg:w-[550px]">
+            {/* <nav className="border-b border-slate-800 bg-slate-950/60">
+              <div className="flex gap-2 overflow-x-auto px-4 py-3 text-sm">
+                {sidebarTabs.map((tab) => {
+                  const active = sidebarTab === tab;
+                  if (oppositeExists) {
+                      onClick={() => setSidebarTab(tab)}
+                    const curvature = 28; // curve intensity
+                    const mx0 = (x1 + x2) / 2;
+                    const my0 = (y1 + y2) / 2;
+                    // pairIndex 0 => curve one side, 1 => opposite side
+                    const sign = pairIndex % 2 === 0 ? 1 : -1;
+                    const cx = mx0 + ux * curvature * sign;
+                    const cy = my0 + uy * curvature * sign;
+                    >
+                      {SIDEBAR_TAB_LABELS[tab]}
+                    </button>
+                  );
+                })}
+              </div>
+            </nav> */}
+            <div className="flex min-h-0 flex-1 flex-col text-[var(--color-muted)]">
+              <div className="flex-1 overflow-hidden px-6 py-5">
+                {sidebarTab === "adjacency" && (
+                  <div className="h-full overflow-y-auto">
+                    <div className="space-y-4 pb-4">
+                      <h2 className="text-lg font-semibold">
+                        Матрица смежности
+                      </h2>
+                      <div className="rounded-lg border border-[var(--color-borders)] bg-[var(--color-panel)]">
+                        {adjacencySize === 0 ? (
+                          <div className="px-4 py-6 text-center text-sm text-[var(--color-borders)]">
+                            Граф пуст
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="min-w-full border-collapse text-sm">
+                              <thead>
+                                <tr>
+                                  <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
+                                    Вершина
+                                  </th>
+                                  {adjacencyHeaders.map((label) => (
+                                    <th
+                                      key={label}
+                                      className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-muted)]"
+                                    >
+                                      {label}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {adjacencyMatrix.map((row, i) => {
+                                  const rowLabel = adjacencyHeaders[i] ?? String(i + 1);
+                                  return (
+                                    <tr key={rowLabel}>
+                                      <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
+                                        {rowLabel}
+                                      </th>
+                                      {row.map((value, j) => {
+                                        const displayValue =
+                                          i === j
+                                            ? "—"
+                                            : value == null
+                                            ? ""
+                                            : String(value);
+                                        return (
+                                          <td
+                                            key={`${i}-${j}`}
+                                            className="border-2 border-[var(--color-borders)] px-0 py-0 text-center font-mono text-sm"
+                                          >
+                                            {i === j ? (
+                                              <div className="flex items-center justify-center px-3 py-2 text-[var(--color-muted)]">
+                                                —
+                                              </div>
+                                            ) : (
+                                              <input
+                                                type="number"
+                                                value={displayValue}
+                                                onChange={(e) =>
+                                                  onAdjacencyCellChange(i, j, e.target.value)
+                                                }
+                                                className="w-full border-0 bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-tab-input-text)] outline-none focus:bg-[var(--color-panel)] focus:ring-2 focus:ring-[var(--color-accent)]"
+                                                min="0"
+                                                step="1"
+                                              />
+                                            )}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-xs text-[var(--color-muted)]">
+                        Введите вес в ячейку (строка → столбец) — это создаст
+                        направленное ребро из вершины строки в вершину
+                        столбца. Используйте 0 для удаления ребра. Ячейки по
+                        диагонали недоступны.
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {sidebarTab === "graph" && (
+                  <div className="h-full overflow-y-auto">
+                    <div className="space-y-4 pb-4">
+                      <h2 className="text-lg font-semibold">
+                        Управление графом
+                      </h2>
+                      <div className="space-y-3 text-sm">
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleAddNode()}
+                            className="flex-1 rounded-md bg-primary py-2 text-sm font-medium transition hover:bg-[var(--color-primary-600)]"
+                          >
+                            Добавить вершину
+                          </button>
+                          <button
+                            onClick={handleSaveGraph}
+                            className="flex-1 rounded-md bg-[var(--color-panel)] py-2 text-sm font-medium transition hover:bg-[var(--color-panel)]"
+                          >
+                            Сохранить граф
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="w-32 text-[var(--color-menu-text)]">
+                            Удалить вершину
+                          </label>
+                          <select
+                            value={nodes.length ? nodeToDelete : ""}
+                            onChange={(e) =>
+                              setNodeToDelete(Number(e.target.value))
+                            }
+                            className="flex-1 rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                          >
+                            {nodes.length === 0 ? (
+                              <option value="">—</option>
+                            ) : (
+                              nodes.map((n) => (
+                                <option
+                                  key={n.id}
+                                  value={n.idx}
+                                >{`Вершина ${n.id}`}</option>
+                              ))
+                            )}
+                          </select>
+                          <button
+                            onClick={() => handleRemoveNode(nodeToDelete)}
+                            disabled={nodes.length === 0}
+                            className="rounded-md bg-[var(--color-danger)] px-3 py-2 transition hover:bg-[var(--color-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Удалить
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="w-32 text-[var(--color-menu-text)]">
+                            Добавить ребро
+                          </label>
+                          <select
+                            value={nodes.length ? edgeSource : ""}
+                            onChange={(e) =>
+                              setEdgeSource(Number(e.target.value))
+                            }
+                            className="flex-1 rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                          >
+                            {nodes.length === 0 ? (
+                              <option value="">—</option>
+                            ) : (
+                              startOptions
+                            )}
+                          </select>
+                          <span className="text-[var(--color-muted)]">→</span>
+                          <select
+                            value={nodes.length ? edgeTarget : ""}
+                            onChange={(e) =>
+                              setEdgeTarget(Number(e.target.value))
+                            }
+                            className="flex-1 rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                          >
+                            {nodes.length === 0 ? (
+                              <option value="">—</option>
+                            ) : (
+                              startOptions
+                            )}
+                          </select>
+                          <button
+                            onClick={() =>
+                              handleAddEdge(edgeSource, edgeTarget)
+                            }
+                            disabled={nodes.length < 2}
+                            className="rounded-md bg-emerald-600 px-3 py-2 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Добавить
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <label className="w-32 text-[var(--color-menu-text)]">
+                            Удалить ребро
+                          </label>
+                          <select
+                            value={edgeToDelete}
+                            onChange={(e) => setEdgeToDelete(e.target.value)}
+                            className="flex-1 rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                          >
+                            <option value="">—</option>
+                            {edgeOptions.map((opt) => (
+                              <option key={opt.key} value={opt.key}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() =>
+                              edgeToDelete && handleRemoveEdge(edgeToDelete)
+                            }
+                            disabled={!edgeToDelete}
+                            className="rounded-md bg-[var(--color-danger)] px-3 py-2 transition hover:bg-[var(--color-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Удалить
+                          </button>
+                        </div>
+                        <div>
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="application/json"
+                            className="hidden"
+                            onChange={onGraphFileChange}
+                          />
+                          <button
+                            onClick={() => fileInputRef.current?.click()}
+                            className="w-full rounded-md bg-[var(--color-panel)] py-2 text-sm font-medium transition hover:bg-[var(--color-panel)]"
+                          >
+                            Загрузить граф из файла
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {sidebarTab === "simulation" && (
+                  <div className="h-full overflow-y-auto">
+                    <div className="space-y-4 pb-4">
+                      <h2 className="text-lg font-semibold">
+                        Параметры маршрутизации
+                      </h2>
+                      <div className="space-y-3 text-sm">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-1">
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-[var(--color-menu-text)]">
+                              Источник
+                            </span>
+                            <select
+                              value={nodes.length ? startNode : ""}
+                              onChange={(e) =>
+                                setStartNode(Number(e.target.value))
+                              }
+                              className="rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                            >
+                              {nodes.length === 0 ? (
+                                <option value="">Нет вершин</option>
+                              ) : (
+                                startOptions
+                              )}
+                            </select>
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-[var(--color-menu-text)]">
+                              Получатель
+                            </span>
+                            <select
+                              value={nodes.length ? goalNode : ""}
+                              onChange={(e) =>
+                                setGoalNode(Number(e.target.value))
+                              }
+                              className="rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                            >
+                              {nodes.length === 0 ? (
+                                <option value="">Нет вершин</option>
+                              ) : (
+                                startOptions
+                              )}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-1">
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-[var(--color-menu-text)]">
+                              Метод передачи
+                            </span>
+                            <select
+                              value={mode}
+                              onChange={(e) =>
+                                setMode(e.target.value as TransferMode)
+                              }
+                              className="rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1 text-[var(--color-tab-input-text)]"
+                            >
+                              <option value="virtual">Виртуальный канал</option>
+                              <option value="datagram">Дейтаграммы</option>
+                            </select>
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-[var(--color-menu-text)]">
+                              Алгоритм
+                            </span>
+                            <select
+                              value={algorithm}
+                              onChange={(e) =>
+                                setAlgorithm(e.target.value as Algorithm)
+                              }
+                              className="rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1"
+                            >
+                              <option value="random">
+                                Случайная маршрутизация
+                              </option>
+                              <option value="flooding">
+                                Лавинная маршрутизация
+                              </option>
+                              <option value="fixed">
+                                Фиксированная маршрутизация
+                              </option>
+                              <option value="adaptive">
+                                Адаптивная маршрутизация
+                              </option>
+                              <option value="experience">
+                                По предыдущему опыту
+                              </option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-1">
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-[var(--color-menu-text)]">
+                              Количество пакетов
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              value={packetCount}
+                              onChange={(e) =>
+                                setPacketCount(
+                                  Math.max(
+                                    1,
+                                    Math.min(20, Number(e.target.value))
+                                  )
+                                )
+                              }
+                              className="rounded-md border border-[var(--color-muted)] bg-[var(--color-panel)] px-2 py-1"
+                            />
+                          </label>
+                          <label className="flex flex-col">
+                            <span className="mb-1 text-slate-300">
+                              Размер пакета (байт)
+                            </span>
+                            <input
+                              type="number"
+                              min={64}
+                              max={65535}
+                              value={packetSize}
+                              onChange={(e) =>
+                                setPacketSize(
+                                  Math.max(
+                                    64,
+                                    Math.min(65535, Number(e.target.value))
+                                  )
+                                )
+                              }
+                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
+                            />
+                          </label>
+                        </div>
+                        <button
+                          onClick={handleStartSimulation}
+                          className="w-full rounded-md bg-emerald-600 py-2 text-sm font-medium transition hover:bg-emerald-500"
+                        >
+                          Запустить моделирование
+                        </button>
+                        <div className="text-xs text-[var(--color-muted)]">
+                          Виртуальный канал устанавливает маршрут один раз,
+                          дейтаграммы выбирают путь для каждого пакета отдельно.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {sidebarTab === "logs" && (
+                  <div className="flex h-full flex-col gap-4 max-h-[540px]">
+                    <h2 className="text-lg font-semibold">
+                      Передаваемые пакеты
+                    </h2>
+                    <div className="flex-1 overflow-y-auto pr-1">
+                      <div className="space-y-3 text-sm pb-2">
+                        {logs.length === 0 && (
+                          <p className="text-[var(--color-muted)]">
+                            Нет запущенных передач
+                          </p>
+                        )}
+                        {logs.map((log) => (
+                          <div
+                            key={log.packet}
+                            className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+                          >
+                            <div className="flex justify-between">
+                              <span className="font-semibold">
+                                Пакет #{log.packet}
+                              </span>
+                              <span
+                                className={
+                                  log.status === "delivered"
+                                    ? "text-emerald-400"
+                                    : "text-rose-400"
+                                }
+                              >
+                                {log.status === "delivered"
+                                  ? "доставлен"
+                                  : "потерян"}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[var(--color-muted)]">
+                              Маршрут: {log.route.join(" → ") || "нет"}
+                            </div>
+                            <div className="mt-1 text-[var(--color-muted)]">
+                              Размер: {log.size} байт
+                            </div>
+                            <div className="mt-1 text-[var(--color-muted)]">
+                              Время: {log.startTime.toFixed(1)} —{" "}
+                              {log.endTime.toFixed(1)} с
+                            </div>
+                            {log.notes && (
+                              <div className="mt-1 text-amber-300">
+                                {log.notes}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {sidebarTab === "tables" && (
+                  <div className="h-full overflow-y-auto">
+                    <div className="space-y-4 pb-4">
+                      <h2 className="text-lg font-semibold">
+                        Таблицы маршрутизации
+                      </h2>
+                      {algorithm === "experience" ? (
+                        <div className="space-y-4 text-sm">
+                          {nodes.map((node) => {
+                            const table = routingTables[node.id];
+                            const entries = table ? Object.entries(table) : [];
+                            return (
+                              <div
+                                key={node.id}
+                                className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+                              >
+                                <div className="mb-2 font-semibold">
+                                  Узел {node.id}
+                                </div>
+                                {entries.length === 0 ? (
+                                  <div className="text-[var(--color-muted)]">
+                                    Нет сведений о маршрутах
+                                  </div>
+                                ) : (
+                                  <table className="w-full text-left">
+                                    <thead className="text-xs uppercase text-[var(--color-muted)]">
+                                      <tr>
+                                        <th className="py-1">Назначение</th>
+                                        <th className="py-1">Следующий узел</th>
+                                        <th className="py-1">Хопов</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {entries.map(([dest, entry]) => (
+                                        <tr
+                                          key={dest}
+                                          className="text-[var(--color-muted)]"
+                                        >
+                                          <td className="py-1">{dest}</td>
+                                          <td className="py-1">
+                                            {entry.nextHop}
+                                          </td>
+                                          <td className="py-1">{entry.hops}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-slate-400">
+                          Таблицы доступны только для алгоритма по предыдущему
+                          опыту.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
+          </aside>
+          <section className="flex min-h-0 flex-1 flex-col rounded-3xl border border-[var(--color-borders)] bg-gradient-to-br from-purple-950 via-indigo-950 to-pink-950 shadow-xl">
             <div
               ref={containerRef}
               className="relative flex-1 min-h-[360px] sm:min-h-[420px] lg:min-h-[560px]"
             >
               <svg
                 viewBox={`${-size.w / 2} ${-size.h / 2} ${size.w} ${size.h}`}
-                className="absolute inset-0 h-full w-full"
+                className="absolute inset-0 h-full w-full rounded-3xl"
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 onPointerLeave={onPointerUp}
@@ -1700,6 +2105,20 @@ export default function RoutingLab() {
                   height={size.h}
                   fill="#0f172a"
                 />
+                <defs>
+                  <marker
+                    id="arrow"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                    markerUnits="strokeWidth"
+                  >
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
+                  </marker>
+                </defs>
                 {vis.edges.map((e) => {
                   const a = vis.nodes[e.source];
                   const b = vis.nodes[e.target];
@@ -1716,32 +2135,179 @@ export default function RoutingLab() {
                   const stroke = activeEdgeColors.get(key) ?? "#64748b";
                   const strokeWidth = activeEdgeColors.has(key) ? 4 : 2;
                   const opacity = activeEdgeColors.has(key) ? 0.9 : 0.6;
+
+                  // Detect opposite directed edge to render a curved path
+                  const oppositeExists = vis.edges.some(
+                    (oe) => oe.source === e.target && oe.target === e.source
+                  );
+
+                  // perpendicular unit vector (canonical across undirected pair)
+                  const minIdx = Math.min(e.source, e.target);
+                  const maxIdx = Math.max(e.source, e.target);
+                  const nodeA = vis.nodes[minIdx];
+                  const nodeB = vis.nodes[maxIdx];
+                  const dxC = (nodeB.x ?? 0) - (nodeA.x ?? 0);
+                  const dyC = (nodeB.y ?? 0) - (nodeA.y ?? 0);
+                  const lenC = Math.hypot(dxC, dyC) || 1;
+                  const uxC = -dyC / lenC;
+                  const uyC = dxC / lenC;
+
+                  // perpendicular for actual endpoints (used for straight label placement)
+                  const dx = x2 - x1;
+                  const dy = y2 - y1;
+                  const len = Math.hypot(dx, dy) || 1;
+                  const ux = -dy / len;
+                  const uy = dx / len;
+
+                  if (oppositeExists) {
+                    // curved quadratic Bezier using canonical perpendicular vector
+                    const curvature = 28; // curve intensity
+                    const mx0 = (x1 + x2) / 2;
+                    const my0 = (y1 + y2) / 2;
+                    // pick side based on whether this edge goes min->max or max->min
+                    const side = e.source === minIdx ? 1 : -1;
+                    const cx = mx0 + uxC * curvature * side;
+                    const cy = my0 + uyC * curvature * side;
+
+                    const pathD = `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`;
+
+                    // label at quadratic midpoint t=0.5: 0.25*P0 + 0.5*C + 0.25*P2
+                    const lx = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
+                    const ly = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
+
+                    return (
+                      <g key={e.id}>
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={stroke}
+                          style={{ color: stroke }}
+                          markerEnd={`url(#arrow)`}
+                          strokeWidth={strokeWidth}
+                          strokeOpacity={opacity}
+                        />
+                        <circle
+                          cx={lx}
+                          cy={ly}
+                          r={12}
+                          fill="var(--color-panel)"
+                          stroke={stroke}
+                          strokeWidth={1.5}
+                          opacity={0.98}
+                        />
+                        <text
+                          x={lx}
+                          y={ly}
+                          fill="var(--color-text)"
+                          fontSize={12}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          className="pointer-events-none font-mono"
+                        >
+                          {String(e.weight ?? 1)}
+                        </text>
+                      </g>
+                    );
+                  }
+
+                  // straight line for single-direction edge
+                  // place label at the geometric midpoint of the segment
+                  const mx = (x1 + x2) / 2;
+                  const my = (y1 + y2) / 2;
+                  const lx = mx;
+                  const ly = my;
+
                   return (
-                    <line
-                      key={e.id}
-                      x1={x1}
-                      y1={y1}
-                      x2={x2}
-                      y2={y2}
-                      stroke={stroke}
-                      strokeWidth={strokeWidth}
-                      strokeOpacity={opacity}
-                    />
+                    <g key={e.id}>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke={stroke}
+                        style={{ color: stroke }}
+                        markerEnd={`url(#arrow)`}
+                        strokeWidth={strokeWidth}
+                        strokeOpacity={opacity}
+                      />
+                      <circle
+                        cx={lx}
+                        cy={ly}
+                        r={12}
+                        fill="var(--color-panel)"
+                        stroke={stroke}
+                        strokeWidth={1.5}
+                        opacity={0.98}
+                      />
+                      <text
+                        x={lx}
+                        y={ly}
+                        fill="var(--color-text)"
+                        fontSize={12}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        className="pointer-events-none font-mono"
+                      >
+                        {String(e.weight ?? 1)}
+                      </text>
+                    </g>
                   );
                 })}
                 {activeEvents.map((evt) => {
-                  const from = vis.nodes[evt.from];
-                  const to = vis.nodes[evt.to];
-                  if (!from || !to) return null;
-                  const x = from.x + (to.x - from.x) * evt.progress;
-                  const y = from.y + (to.y - from.y) * evt.progress;
+                  const fromNode = vis.nodes[evt.from];
+                  const toNode = vis.nodes[evt.to];
+                  if (!fromNode || !toNode) return null;
+
+                  // compute shrunk endpoints to match drawn edge endpoints
+                  const { x1, y1, x2, y2 } = shrinkSegment(
+                    fromNode.x,
+                    fromNode.y,
+                    toNode.x,
+                    toNode.y,
+                    28,
+                    28
+                  );
+
+                  // find if the opposite directed edge exists (for curvature)
+                  const oppositeExists = vis.edges.some(
+                    (oe) => oe.source === evt.to && oe.target === evt.from
+                  );
+
+                  let cxPos = x1 + (x2 - x1) * evt.progress;
+                  let cyPos = y1 + (y2 - y1) * evt.progress;
+
+                  if (oppositeExists) {
+                    // compute canonical perpendicular based on min/max node order
+                    const minIdx = Math.min(evt.from, evt.to);
+                    const maxIdx = Math.max(evt.from, evt.to);
+                    const nodeA = vis.nodes[minIdx];
+                    const nodeB = vis.nodes[maxIdx];
+                    const dxC = (nodeB.x ?? 0) - (nodeA.x ?? 0);
+                    const dyC = (nodeB.y ?? 0) - (nodeA.y ?? 0);
+                    const lenC = Math.hypot(dxC, dyC) || 1;
+                    const uxC = -dyC / lenC;
+                    const uyC = dxC / lenC;
+                    const curvature = 28;
+                    const mx0 = (x1 + x2) / 2;
+                    const my0 = (y1 + y2) / 2;
+                    const side = evt.from === minIdx ? 1 : -1;
+                    const cx = mx0 + uxC * curvature * side;
+                    const cy = my0 + uyC * curvature * side;
+
+                    // quadratic Bezier point at t
+                    const t = evt.progress;
+                    const mt = 1 - t;
+                    cxPos = mt * mt * x1 + 2 * mt * t * cx + t * t * x2;
+                    cyPos = mt * mt * y1 + 2 * mt * t * cy + t * t * y2;
+                  }
+
                   const r = evt.type === "clone" ? 6 : 9;
                   const opacity = evt.type === "clone" ? 0.35 : 0.95;
                   return (
                     <circle
                       key={evt.id}
-                      cx={x}
-                      cy={y}
+                      cx={cxPos}
+                      cy={cyPos}
                       r={r}
                       fill={evt.color}
                       fillOpacity={opacity}
@@ -1753,7 +2319,7 @@ export default function RoutingLab() {
                   const isGoal = n.idx === goalNode;
                   const active = activeNodes.has(n.idx);
                   const fill = isStart
-                    ? "#0ea5e9"
+                    ? "#00ffa6ff"
                     : isGoal
                     ? "#f97316"
                     : active
@@ -1766,12 +2332,21 @@ export default function RoutingLab() {
                       ? "#4ade80"
                       : "#94a3b8";
                   const strokeWidth = isStart || isGoal ? 4 : 2;
+                  
+                  // Create 5-pointed star path centered at (n.x, n.y) with outer radius 26
+                  const starPoints: [number, number][] = [];
+                  for (let i = 0; i < 10; i++) {
+                    const isOuter = i % 2 === 0;
+                    const radius = isOuter ? 26 : 11;
+                    const angle = (i * Math.PI) / 5 - Math.PI / 2;
+                    starPoints.push([n.x + radius * Math.cos(angle), n.y + radius * Math.sin(angle)]);
+                  }
+                  const starPath = `M ${starPoints.map(([x, y]) => `${x},${y}`).join(' L ')} Z`;
+                  
                   return (
                     <g key={n.id}>
-                      <circle
-                        cx={n.x}
-                        cy={n.y}
-                        r={26}
+                      <path
+                        d={starPath}
                         fill={fill}
                         stroke={stroke}
                         strokeWidth={strokeWidth}
@@ -1895,652 +2470,7 @@ export default function RoutingLab() {
               )}
             </div>
           </section>
-          <aside className="flex min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/70 lg:w-[420px]">
-            <nav className="border-b border-slate-800 bg-slate-950/60">
-              <div className="flex gap-2 overflow-x-auto px-4 py-3 text-sm">
-                {sidebarTabs.map((tab) => {
-                  const active = sidebarTab === tab;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setSidebarTab(tab)}
-                      className={`shrink-0 rounded-md px-3 py-2 transition ${
-                        active
-                          ? "bg-sky-600 text-white shadow-lg shadow-sky-500/20"
-                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                      }`}
-                    >
-                      {SIDEBAR_TAB_LABELS[tab]}
-                    </button>
-                  );
-                })}
-              </div>
-            </nav>
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex-1 overflow-hidden px-6 py-5">
-                {sidebarTab === "matrix" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Матрица инцидентности
-                      </h2>
-                      <div className="space-y-3 text-sm">
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            onClick={addMatrixEdgeColumn}
-                            className="rounded-md bg-slate-700 px-3 py-2 transition hover:bg-slate-600"
-                          >
-                            + Столбец
-                          </button>
-                          <button
-                            onClick={removeMatrixEdgeColumn}
-                            className="rounded-md bg-slate-700 px-3 py-2 transition hover:bg-slate-600"
-                          >
-                            − Столбец
-                          </button>
-                          <button
-                            onClick={applyMatrix}
-                            className="flex-1 rounded-md bg-emerald-600 px-3 py-2 font-medium transition hover:bg-emerald-500"
-                          >
-                            Применить к графу
-                          </button>
-                          <button
-                            onClick={resetMatrixFromGraph}
-                            className="rounded-md bg-slate-700 px-3 py-2 transition hover:bg-slate-600"
-                          >
-                            Обновить из графа
-                          </button>
-                        </div>
-                        {matrixDirty && (
-                          <div className="text-xs text-amber-300">
-                            Матрица изменена. Нажмите «Применить», чтобы
-                            обновить граф.
-                          </div>
-                        )}
-                        {matrixErrors.length > 0 && (
-                          <div className="rounded-md border border-amber-500 bg-amber-500/10 p-3 text-xs text-amber-200">
-                            {matrixErrors.map((msg, idx) => (
-                              <div key={idx}>{msg}</div>
-                            ))}
-                          </div>
-                        )}
-                        <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
-                          <table className="min-w-full border-collapse text-xs">
-                            <thead>
-                              <tr>
-                                <th className="border border-slate-800 bg-slate-900 px-2 py-1 text-left text-slate-400">
-                                  Верш/Реб
-                                </th>
-                                {Array.from(
-                                  { length: matrixColCount },
-                                  (_, j) => (
-                                    <th
-                                      key={j}
-                                      className="border border-slate-800 bg-slate-900 px-2 py-1 text-center text-slate-400"
-                                    >
-                                      e{j + 1}
-                                    </th>
-                                  )
-                                )}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {matrixRowCount === 0 ? (
-                                <tr>
-                                  <td
-                                    className="px-3 py-2 text-center text-slate-500"
-                                    colSpan={Math.max(1, matrixColCount + 1)}
-                                  >
-                                    Матрица пуста
-                                  </td>
-                                </tr>
-                              ) : (
-                                Array.from(
-                                  { length: matrixRowCount },
-                                  (_, i) => (
-                                    <tr key={i}>
-                                      <th className="border border-slate-800 bg-slate-900 px-2 py-1 text-left text-slate-300">
-                                        v{i + 1}
-                                      </th>
-                                      {matrixColCount === 0 ? (
-                                        <td className="border border-slate-800 px-2 py-2 text-center text-slate-500">
-                                          Нет столбцов
-                                        </td>
-                                      ) : (
-                                        Array.from(
-                                          { length: matrixColCount },
-                                          (_, j) => (
-                                            <td
-                                              key={j}
-                                              className="border border-slate-800 px-1 py-1 text-center"
-                                            >
-                                              <input
-                                                type="number"
-                                                step="any"
-                                                value={Number(
-                                                  matrix[i]?.[j] ?? 0
-                                                )}
-                                                onChange={(e) =>
-                                                  onMatrixCellChange(
-                                                    i,
-                                                    j,
-                                                    e.target.value
-                                                  )
-                                                }
-                                                className="w-16 rounded border border-slate-700 bg-slate-900 px-1 py-1 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-                                              />
-                                            </td>
-                                          )
-                                        )
-                                      )}
-                                    </tr>
-                                  )
-                                )
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            onClick={saveMatrixToFile}
-                            className="flex-1 rounded-md bg-slate-700 py-2 text-sm font-medium transition hover:bg-slate-600"
-                          >
-                            Сохранить матрицу
-                          </button>
-                          <div className="flex-1">
-                            <input
-                              ref={matrixFileInputRef}
-                              type="file"
-                              accept="application/json"
-                              className="hidden"
-                              onChange={onMatrixFileChange}
-                            />
-                            <button
-                              onClick={() =>
-                                matrixFileInputRef.current?.click()
-                              }
-                              className="w-full rounded-md bg-slate-700 py-2 text-sm font-medium transition hover:bg-slate-600"
-                            >
-                              Загрузить матрицу
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {sidebarTab === "adjacency" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Матрица смежности
-                      </h2>
-                      <div className="rounded-lg border border-slate-800 bg-slate-950/60">
-                        {adjacencySize === 0 ? (
-                          <div className="px-4 py-6 text-center text-sm text-slate-400">
-                            Граф пуст
-                          </div>
-                        ) : (
-                          <div className="overflow-x-auto">
-                            <table className="min-w-full border-collapse text-sm">
-                              <thead>
-                                <tr>
-                                  <th className="border border-slate-800 bg-slate-900 px-3 py-2 text-left text-slate-400">
-                                    Вершина
-                                  </th>
-                                  {adjacencyHeaders.map((label) => (
-                                    <th
-                                      key={label}
-                                      className="border border-slate-800 bg-slate-900 px-3 py-2 text-center text-slate-400"
-                                    >
-                                      {label}
-                                    </th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {adjacencyMatrix.map((row, i) => {
-                                  const rowLabel = adjacencyHeaders[i] ?? String(i + 1);
-                                  return (
-                                    <tr key={rowLabel}>
-                                      <th className="border border-slate-800 bg-slate-900 px-3 py-2 text-left text-slate-300">
-                                        {rowLabel}
-                                      </th>
-                                      {row.map((value, j) => {
-                                        const displayValue =
-                                          i === j
-                                            ? "—"
-                                            : value == null
-                                            ? "—"
-                                            : String(value);
-                                        return (
-                                          <td
-                                            key={`${i}-${j}`}
-                                            className="border border-slate-800 px-3 py-2 text-center font-mono text-sm text-slate-200"
-                                          >
-                                            {displayValue}
-                                          </td>
-                                        );
-                                      })}
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        Таблица обновляется автоматически при изменении вершин
-                        и рёбер графа.
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {sidebarTab === "graph" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Управление графом
-                      </h2>
-                      <div className="space-y-3 text-sm">
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => handleAddNode()}
-                            className="flex-1 rounded-md bg-sky-600 py-2 text-sm font-medium transition hover:bg-sky-500"
-                          >
-                            Добавить вершину
-                          </button>
-                          <button
-                            onClick={handleSaveGraph}
-                            className="flex-1 rounded-md bg-slate-700 py-2 text-sm font-medium transition hover:bg-slate-600"
-                          >
-                            Сохранить граф
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <label className="w-32 text-slate-300">
-                            Удалить вершину
-                          </label>
-                          <select
-                            value={nodes.length ? nodeToDelete : ""}
-                            onChange={(e) =>
-                              setNodeToDelete(Number(e.target.value))
-                            }
-                            className="flex-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                          >
-                            {nodes.length === 0 ? (
-                              <option value="">—</option>
-                            ) : (
-                              nodes.map((n) => (
-                                <option
-                                  key={n.id}
-                                  value={n.idx}
-                                >{`Вершина ${n.id}`}</option>
-                              ))
-                            )}
-                          </select>
-                          <button
-                            onClick={() => handleRemoveNode(nodeToDelete)}
-                            disabled={nodes.length === 0}
-                            className="rounded-md bg-rose-600 px-3 py-2 transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            Удалить
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <label className="w-32 text-slate-300">
-                            Добавить ребро
-                          </label>
-                          <select
-                            value={nodes.length ? edgeSource : ""}
-                            onChange={(e) =>
-                              setEdgeSource(Number(e.target.value))
-                            }
-                            className="flex-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                          >
-                            {nodes.length === 0 ? (
-                              <option value="">—</option>
-                            ) : (
-                              startOptions
-                            )}
-                          </select>
-                          <span className="text-slate-500">→</span>
-                          <select
-                            value={nodes.length ? edgeTarget : ""}
-                            onChange={(e) =>
-                              setEdgeTarget(Number(e.target.value))
-                            }
-                            className="flex-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                          >
-                            {nodes.length === 0 ? (
-                              <option value="">—</option>
-                            ) : (
-                              startOptions
-                            )}
-                          </select>
-                          <button
-                            onClick={() =>
-                              handleAddEdge(edgeSource, edgeTarget)
-                            }
-                            disabled={nodes.length < 2}
-                            className="rounded-md bg-emerald-600 px-3 py-2 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            Добавить
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <label className="w-32 text-slate-300">
-                            Удалить ребро
-                          </label>
-                          <select
-                            value={edgeToDelete}
-                            onChange={(e) => setEdgeToDelete(e.target.value)}
-                            className="flex-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                          >
-                            <option value="">—</option>
-                            {edgeOptions.map((opt) => (
-                              <option key={opt.key} value={opt.key}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            onClick={() =>
-                              edgeToDelete && handleRemoveEdge(edgeToDelete)
-                            }
-                            disabled={!edgeToDelete}
-                            className="rounded-md bg-rose-600 px-3 py-2 transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            Удалить
-                          </button>
-                        </div>
-                        <div>
-                          <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept="application/json"
-                            className="hidden"
-                            onChange={onGraphFileChange}
-                          />
-                          <button
-                            onClick={() => fileInputRef.current?.click()}
-                            className="w-full rounded-md bg-slate-700 py-2 text-sm font-medium transition hover:bg-slate-600"
-                          >
-                            Загрузить граф из файла
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {sidebarTab === "simulation" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Параметры маршрутизации
-                      </h2>
-                      <div className="space-y-3 text-sm">
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Источник
-                            </span>
-                            <select
-                              value={nodes.length ? startNode : ""}
-                              onChange={(e) =>
-                                setStartNode(Number(e.target.value))
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            >
-                              {nodes.length === 0 ? (
-                                <option value="">Нет вершин</option>
-                              ) : (
-                                startOptions
-                              )}
-                            </select>
-                          </label>
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Получатель
-                            </span>
-                            <select
-                              value={nodes.length ? goalNode : ""}
-                              onChange={(e) =>
-                                setGoalNode(Number(e.target.value))
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            >
-                              {nodes.length === 0 ? (
-                                <option value="">Нет вершин</option>
-                              ) : (
-                                startOptions
-                              )}
-                            </select>
-                          </label>
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Метод передачи
-                            </span>
-                            <select
-                              value={mode}
-                              onChange={(e) =>
-                                setMode(e.target.value as TransferMode)
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            >
-                              <option value="virtual">Виртуальный канал</option>
-                              <option value="datagram">Дейтаграммы</option>
-                            </select>
-                          </label>
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Алгоритм
-                            </span>
-                            <select
-                              value={algorithm}
-                              onChange={(e) =>
-                                setAlgorithm(e.target.value as Algorithm)
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            >
-                              <option value="random">
-                                Случайная маршрутизация
-                              </option>
-                              <option value="flooding">
-                                Лавинная маршрутизация
-                              </option>
-                              <option value="fixed">
-                                Фиксированная маршрутизация
-                              </option>
-                              <option value="adaptive">
-                                Адаптивная маршрутизация
-                              </option>
-                              <option value="experience">
-                                По предыдущему опыту
-                              </option>
-                            </select>
-                          </label>
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Количество пакетов
-                            </span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={20}
-                              value={packetCount}
-                              onChange={(e) =>
-                                setPacketCount(
-                                  Math.max(
-                                    1,
-                                    Math.min(20, Number(e.target.value))
-                                  )
-                                )
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            />
-                          </label>
-                          <label className="flex flex-col">
-                            <span className="mb-1 text-slate-300">
-                              Размер пакета (байт)
-                            </span>
-                            <input
-                              type="number"
-                              min={64}
-                              max={65535}
-                              value={packetSize}
-                              onChange={(e) =>
-                                setPacketSize(
-                                  Math.max(
-                                    64,
-                                    Math.min(65535, Number(e.target.value))
-                                  )
-                                )
-                              }
-                              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1"
-                            />
-                          </label>
-                        </div>
-                        <button
-                          onClick={handleStartSimulation}
-                          className="w-full rounded-md bg-emerald-600 py-2 text-sm font-medium transition hover:bg-emerald-500"
-                        >
-                          Запустить моделирование
-                        </button>
-                        <div className="text-xs text-slate-400">
-                          Виртуальный канал устанавливает маршрут один раз,
-                          дейтаграммы выбирают путь для каждого пакета отдельно.
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {sidebarTab === "logs" && (
-                  <div className="flex h-full flex-col gap-4 max-h-[540px]">
-                    <h2 className="text-lg font-semibold">
-                      Передаваемые пакеты
-                    </h2>
-                    <div className="flex-1 overflow-y-auto pr-1">
-                      <div className="space-y-3 text-sm pb-2">
-                        {logs.length === 0 && (
-                          <p className="text-slate-400">
-                            Нет запущенных передач
-                          </p>
-                        )}
-                        {logs.map((log) => (
-                          <div
-                            key={log.packet}
-                            className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
-                          >
-                            <div className="flex justify-between">
-                              <span className="font-semibold">
-                                Пакет #{log.packet}
-                              </span>
-                              <span
-                                className={
-                                  log.status === "delivered"
-                                    ? "text-emerald-400"
-                                    : "text-rose-400"
-                                }
-                              >
-                                {log.status === "delivered"
-                                  ? "доставлен"
-                                  : "потерян"}
-                              </span>
-                            </div>
-                            <div className="mt-1 text-slate-300">
-                              Маршрут: {log.route.join(" → ") || "нет"}
-                            </div>
-                            <div className="mt-1 text-slate-400">
-                              Размер: {log.size} байт
-                            </div>
-                            <div className="mt-1 text-slate-500">
-                              Время: {log.startTime.toFixed(1)} —{" "}
-                              {log.endTime.toFixed(1)} с
-                            </div>
-                            {log.notes && (
-                              <div className="mt-1 text-amber-300">
-                                {log.notes}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {sidebarTab === "tables" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Таблицы маршрутизации
-                      </h2>
-                      {algorithm === "experience" ? (
-                        <div className="space-y-4 text-sm">
-                          {nodes.map((node) => {
-                            const table = routingTables[node.id];
-                            const entries = table ? Object.entries(table) : [];
-                            return (
-                              <div
-                                key={node.id}
-                                className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
-                              >
-                                <div className="mb-2 font-semibold">
-                                  Узел {node.id}
-                                </div>
-                                {entries.length === 0 ? (
-                                  <div className="text-slate-500">
-                                    Нет сведений о маршрутах
-                                  </div>
-                                ) : (
-                                  <table className="w-full text-left">
-                                    <thead className="text-xs uppercase text-slate-500">
-                                      <tr>
-                                        <th className="py-1">Назначение</th>
-                                        <th className="py-1">Следующий узел</th>
-                                        <th className="py-1">Хопов</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {entries.map(([dest, entry]) => (
-                                        <tr
-                                          key={dest}
-                                          className="text-slate-300"
-                                        >
-                                          <td className="py-1">{dest}</td>
-                                          <td className="py-1">
-                                            {entry.nextHop}
-                                          </td>
-                                          <td className="py-1">{entry.hops}</td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="text-sm text-slate-400">
-                          Таблицы доступны только для алгоритма по предыдущему
-                          опыту.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </aside>
         </div>
-      </main>
     </div>
   );
 }

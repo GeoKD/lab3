@@ -33,7 +33,7 @@ export function uid(prefix = 'id'): string {
 }
 
 export function edgeKey(a: number, b: number): string {
-  return a < b ? `${a}-${b}` : `${b}-${a}`;
+  return `${a}-${b}`;
 }
 
 export function shuffle<T>(arr: T[]): T[] {
@@ -50,7 +50,6 @@ export function buildNeighbors(n: number, edges: Edge[]): number[][] {
   for (const e of edges) {
     if (e.source < 0 || e.target < 0 || e.source >= n || e.target >= n) continue;
     if (!neighbors[e.source].includes(e.target)) neighbors[e.source].push(e.target);
-    if (!neighbors[e.target].includes(e.source)) neighbors[e.target].push(e.source);
   }
   return neighbors.map((list) => list.slice());
 }
@@ -195,12 +194,13 @@ export function edgesToIncMatrix(
   for (let j = 0; j < m; j++) {
     const edge = edges[j];
     if (!edge) continue;
-    const a = Math.min(edge.source, edge.target);
-    const b = Math.max(edge.source, edge.target);
-    if (a < 0 || b < 0 || a >= n || b >= n || a === b) continue;
+    const s = edge.source;
+    const t = edge.target;
+    if (s < 0 || t < 0 || s >= n || t >= n || s === t) continue;
     const w = Math.max(0, Number.isFinite(edge.weight ?? 1) ? Number(edge.weight ?? 1) : 1);
-    matrix[a][j] = -w;
-    matrix[b][j] = w;
+    // directed incidence: source gets -w, target gets +w
+    matrix[s][j] = -w;
+    matrix[t][j] = w;
   }
   return matrix;
 }
@@ -245,18 +245,13 @@ export function parseIncMatrix(matrix: number[][]): { edges: Edge[]; errors: str
       errors.push(`Столбец ${j + 1}: допускается только одно значение каждого знака.`);
       continue;
     }
-    const a = Math.min(src, dst);
-    const b = Math.max(src, dst);
-    if (a === b) {
-      errors.push(`Столбец ${j + 1}: петли не поддерживаются в данной модели.`);
-      continue;
-    }
     const weight = Math.max(neg, pos);
     if (weight < 0) {
       errors.push(`Столбец ${j + 1}: вес ребра не может быть отрицательным.`);
       continue;
     }
-    const key = edgeKey(a, b);
+    // Preserve direction: src is source (negative), dst is target (positive)
+    const key = edgeKey(src, dst);
     const duplicate = edges.find((edge) => edgeKey(edge.source, edge.target) === key);
     if (duplicate) {
       const prevRaw = Number(duplicate.weight);
@@ -265,7 +260,7 @@ export function parseIncMatrix(matrix: number[][]): { edges: Edge[]; errors: str
       duplicate.weight = prevWeight == null ? nextWeight : Math.min(prevWeight, nextWeight);
       continue;
     }
-    edges.push({ id: uid('e'), source: a, target: b, weight });
+    edges.push({ id: uid('e'), source: src, target: dst, weight });
   }
 
   return { edges, errors };
@@ -293,15 +288,15 @@ export function dijkstraShortestPath(
 
   for (const edge of edges) {
     if (!edge) continue;
-    const a = Math.min(edge.source, edge.target);
-    const b = Math.max(edge.source, edge.target);
-    if (a < 0 || b < 0 || a >= n || b >= n || a === b) continue;
-    const key = edgeKey(a, b);
+    const s = edge.source;
+    const t = edge.target;
+    if (s < 0 || t < 0 || s >= n || t >= n || s === t) continue;
+    const key = edgeKey(s, t);
     const baseWeight = Number.isFinite(edge.weight ?? 1) ? Number(edge.weight ?? 1) : 1;
     const weight = overrides?.get(key) ?? baseWeight;
     const safeWeight = weight >= 0 ? weight : 0;
-    adj[a].push({ to: b, weight: safeWeight });
-    adj[b].push({ to: a, weight: safeWeight });
+    // Directed: only s -> t
+    adj[s].push({ to: t, weight: safeWeight });
   }
 
   dist[start] = 0;

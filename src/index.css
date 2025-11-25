@@ -3,3 +3,50 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+	:root {
+		/* semantic CSS variables backed by Tailwind theme tokens */
+		--color-bg: theme('colors.my-black');
+		--color-panel: theme('colors.my-gray');
+		--color-text: theme('colors.yellow.100');
+		--color-tabs: theme('colors.tabs');
+		--color-primary: theme('colors.primary.DEFAULT');
+		--color-primary-600: theme('colors.primary.600');
+		--color-accent: theme('colors.accent.DEFAULT');
+		--color-success: theme('colors.success');
+		--color-danger: theme('colors.danger');
+        --color-borders: theme('colors.borders');
+        --color-panel: theme('colors.panel');
+        --color-muted: theme('colors.muted');
+        --color-tabsgroup: theme('colors.tabsgroup');
+	}
+
+	html, body, #root {
+		height: 100%;
+	}
+
+	body {
+		background-color: var(--color-bg);
+		color: var(--color-text);
+		font-family: theme('fontFamily.sans');
+		-webkit-font-smoothing: antialiased;
+		-moz-osx-font-smoothing: grayscale;
+	}
+
+	/* small helpers: panel and muted text */
+	.app-panel {
+		background-color: var(--color-panel);
+		/* new semantic tokens */
+		--color-menu-text: theme('colors.blue.100');
+		--color-tab-input-text: theme('colors.white');
+	}
+
+	.muted {
+		color: var(--color-muted);
+	}
+
+    h2 {
+        color: '#FFFFFF';
+    }
+}
+
