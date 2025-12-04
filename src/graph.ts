@@ -56,23 +56,43 @@ export function buildNeighbors(n: number, edges: Edge[]): number[][] {
 
 export function randomPath(start: number, goal: number, neighbors: number[][]): number[] | null {
   if (start === goal) return [start];
-  const queue: number[][] = [[start]];
+  
+  // Random walk with a maximum depth limit to prevent infinite loops
+  const maxDepth = Math.max(20, neighbors.length * 2);
+  const path: number[] = [start];
   const visited = new Set<number>([start]);
-  while (queue.length) {
-    const path = queue.shift()!;
-    const last = path[path.length - 1];
-    const order = shuffle(neighbors[last]);
-    for (const nb of order) {
-      if (path.includes(nb)) continue;
-      const nextPath = [...path, nb];
-      if (nb === goal) return nextPath;
-      if (!visited.has(nb)) {
-        visited.add(nb);
-        queue.push(nextPath);
+  let current = start;
+  let lastNode = -1; // Track the node we came from to prevent immediate backtracking
+  
+  while (path.length <= maxDepth) {
+    if (current === goal) return path;
+    
+    // Get available neighbors (not already in path, and not the node we just came from)
+    let available = neighbors[current].filter(nb => !visited.has(nb) && nb !== lastNode);
+    
+    if (available.length === 0) {
+      // If no unvisited neighbors excluding last node, try including last node as fallback
+      available = neighbors[current].filter(nb => nb !== lastNode);
+      
+      if (available.length === 0) {
+        // If still no neighbors (dead end), return null
+        if (neighbors[current].length === 0) {
+          return null;
+        }
+        // Only option is to go back to last node (dead end), fail
+        return null;
       }
     }
+    
+    // Pick a random neighbor from available options
+    const nextNode = available[Math.floor(Math.random() * available.length)];
+    lastNode = current;
+    path.push(nextNode);
+    visited.add(nextNode);
+    current = nextNode;
   }
-  return null;
+  
+  return null; // Path too long, return null
 }
 
 export interface FloodEvent {

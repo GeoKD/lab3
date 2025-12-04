@@ -121,7 +121,6 @@ export default function RoutingLab() {
 
   const sidebarTabs = useMemo<SidebarTab[]>(() => {
     const base: SidebarTab[] = [
-      "adjacency",
       "graph",
       "simulation",
       "logs",
@@ -1479,6 +1478,10 @@ export default function RoutingLab() {
     }
   }
 
+  function clear() {
+    setRoutingTables({});
+  }
+
   const edgeOptions = edges.map((e) => ({
     key: edgeKey(e.source, e.target),
     label: `${nodes[e.source]?.id ?? "?"} — ${nodes[e.target]?.id ?? "?"}`,
@@ -1598,91 +1601,7 @@ export default function RoutingLab() {
             </nav> */}
             <div className="flex min-h-0 flex-1 flex-col text-[var(--color-muted)]">
               <div className="flex-1 overflow-hidden px-6 py-5">
-                {sidebarTab === "adjacency" && (
-                  <div className="h-full overflow-y-auto">
-                    <div className="space-y-4 pb-4">
-                      <h2 className="text-lg font-semibold">
-                        Матрица смежности
-                      </h2>
-                      <div className="rounded-lg border border-[var(--color-borders)] bg-[var(--color-panel)]">
-                        {adjacencySize === 0 ? (
-                          <div className="px-4 py-6 text-center text-sm text-[var(--color-borders)]">
-                            Граф пуст
-                          </div>
-                        ) : (
-                          <div className="overflow-x-auto">
-                            <table className="min-w-full border-collapse text-sm">
-                              <thead>
-                                <tr>
-                                  <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
-                                    Вершина
-                                  </th>
-                                  {adjacencyHeaders.map((label) => (
-                                    <th
-                                      key={label}
-                                      className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-muted)]"
-                                    >
-                                      {label}
-                                    </th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {adjacencyMatrix.map((row, i) => {
-                                  const rowLabel = adjacencyHeaders[i] ?? String(i + 1);
-                                  return (
-                                    <tr key={rowLabel}>
-                                      <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
-                                        {rowLabel}
-                                      </th>
-                                      {row.map((value, j) => {
-                                        const displayValue =
-                                          i === j
-                                            ? "—"
-                                            : value == null
-                                            ? ""
-                                            : String(value);
-                                        return (
-                                          <td
-                                            key={`${i}-${j}`}
-                                            className="border-2 border-[var(--color-borders)] px-0 py-0 text-center font-mono text-sm"
-                                          >
-                                            {i === j ? (
-                                              <div className="flex items-center justify-center px-3 py-2 text-[var(--color-muted)]">
-                                                —
-                                              </div>
-                                            ) : (
-                                              <input
-                                                type="number"
-                                                value={displayValue}
-                                                onChange={(e) =>
-                                                  onAdjacencyCellChange(i, j, e.target.value)
-                                                }
-                                                className="w-full border-0 bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-tab-input-text)] outline-none focus:bg-[var(--color-panel)] focus:ring-2 focus:ring-[var(--color-accent)]"
-                                                min="0"
-                                                step="1"
-                                              />
-                                            )}
-                                          </td>
-                                        );
-                                      })}
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                      <p className="text-xs text-[var(--color-muted)]">
-                        Введите вес в ячейку (строка → столбец) — это создаст
-                        направленное ребро из вершины строки в вершину
-                        столбца. Используйте 0 для удаления ребра. Ячейки по
-                        диагонали недоступны.
-                      </p>
-                    </div>
-                  </div>
-                )}
+                {/* adjacency matrix moved — it is now always shown under the graph */}
                 {sidebarTab === "graph" && (
                   <div className="h-full overflow-y-auto">
                     <div className="space-y-4 pb-4">
@@ -2071,6 +1990,61 @@ export default function RoutingLab() {
                               </div>
                             );
                           })}
+                        <button
+                            onClick={clear}
+                            className="w-full rounded-md bg-emerald-600 py-2 text-sm font-medium transition hover:bg-emerald-500"
+                          >
+                            Сбросить таблицу
+                        </button>
+                        <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+  <div className="mb-2 font-semibold">Матрица количества хопов</div>
+
+  <div className="overflow-x-auto">
+    <table className="min-w-full border-collapse text-sm">
+      <thead>
+      <tr>
+        <th className="border px-3 py-1 bg-slate-800">—</th>
+        {nodes.map((n) => (
+          <th
+            key={n.id}
+            className="border px-3 py-1 bg-slate-800 text-center"
+          >
+            {n.id}
+          </th>
+        ))}
+      </tr>
+      </thead>
+
+      <tbody>
+        {nodes.map((rowNode) => (
+          <tr key={rowNode.id}>
+            <th className="border px-3 py-1 bg-slate-800">{rowNode.id}</th>
+
+            {nodes.map((colNode) => {
+              const table = routingTables[rowNode.id];
+              const info = table?.[colNode.id];
+              const hops = info?.hops;
+
+              const display =
+                rowNode.id === colNode.id
+                  ? "—"
+                  : (hops ?? "");
+
+              return (
+                <td
+                  key={colNode.id}
+                  className="border px-3 py-1 text-center text-[var(--color-muted)]"
+                >
+                  {display}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+</div>
                         </div>
                       ) : (
                         <p className="text-sm text-slate-400">
@@ -2084,7 +2058,7 @@ export default function RoutingLab() {
               </div>
             </div>
           </aside>
-          <section className="flex min-h-0 flex-1 flex-col rounded-3xl border border-[var(--color-borders)] bg-gradient-to-br from-purple-950 via-indigo-950 to-pink-950 shadow-xl">
+          <section className="flex min-h-0 flex-1 flex-col rounded-3xl border border-[var(--color-borders)] shadow-xl">
             <div
               ref={containerRef}
               className="relative flex-1 min-h-[360px] sm:min-h-[420px] lg:min-h-[560px]"
@@ -2301,17 +2275,18 @@ export default function RoutingLab() {
                     cyPos = mt * mt * y1 + 2 * mt * t * cy + t * t * y2;
                   }
 
-                  const r = evt.type === "clone" ? 6 : 9;
+                  const size = evt.type === "clone" ? 16 : 24;
                   const opacity = evt.type === "clone" ? 0.35 : 0.95;
                   return (
-                    <circle
-                      key={evt.id}
-                      cx={cxPos}
-                      cy={cyPos}
-                      r={r}
-                      fill={evt.color}
-                      fillOpacity={opacity}
-                    />
+                    <g key={evt.id} opacity={opacity}>
+                      <image
+                        href="/packet.svg"
+                        x={cxPos - size / 2}
+                        y={cyPos - size / 2}
+                        width={size}
+                        height={size}
+                      />
+                    </g>
                   );
                 })}
                 {vis.nodes.map((n) => {
@@ -2333,20 +2308,26 @@ export default function RoutingLab() {
                       : "#94a3b8";
                   const strokeWidth = isStart || isGoal ? 4 : 2;
                   
-                  // Create 5-pointed star path centered at (n.x, n.y) with outer radius 26
-                  const starPoints: [number, number][] = [];
-                  for (let i = 0; i < 10; i++) {
-                    const isOuter = i % 2 === 0;
-                    const radius = isOuter ? 26 : 11;
-                    const angle = (i * Math.PI) / 5 - Math.PI / 2;
-                    starPoints.push([n.x + radius * Math.cos(angle), n.y + radius * Math.sin(angle)]);
+                  // Create a heart-shaped node centered at (n.x, n.y)
+                  // Use the classic parametric heart curve:
+                  // x = 16 sin^3(t), y = 13 cos(t) - 5 cos(2t) - 2 cos(3t) - cos(4t)
+                  // Scale the curve to desired size and build a smooth polygon path.
+                  const heartSize = 26;
+                  const sc = heartSize / 16; // scale factor
+                  const heartPoints: [number, number][] = [];
+                  const steps = 64;
+                  for (let i = 0; i < steps; i++) {
+                    const t = (i / steps) * Math.PI * 2;
+                    const px = n.x + sc * 16 * Math.pow(Math.sin(t), 3);
+                    const py = n.y - sc * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+                    heartPoints.push([px, py]);
                   }
-                  const starPath = `M ${starPoints.map(([x, y]) => `${x},${y}`).join(' L ')} Z`;
-                  
+                  const heartPath = `M ${heartPoints.map(([x, y]) => `${x},${y}`).join(' L ')} Z`;
+
                   return (
                     <g key={n.id}>
                       <path
-                        d={starPath}
+                        d={heartPath}
                         fill={fill}
                         stroke={stroke}
                         strokeWidth={strokeWidth}
@@ -2468,6 +2449,82 @@ export default function RoutingLab() {
                   )}
                 </div>
               )}
+            </div>
+            {/* Always-show adjacency matrix placed under the graph and menu */}
+            <div className="px-6 py-5">
+              <div className="space-y-4 pb-4">
+                <h2 className="text-lg font-semibold">Матрица смежности</h2>
+                <div className="rounded-lg border border-[var(--color-borders)] bg-[var(--color-panel)]">
+                  {adjacencySize === 0 ? (
+                    <div className="px-4 py-6 text-center text-sm text-[var(--color-borders)]">
+                      Граф пуст
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full border-collapse text-sm">
+                        <thead>
+                          <tr>
+                            <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
+                              Вершина
+                            </th>
+                            {adjacencyHeaders.map((label) => (
+                              <th
+                                key={label}
+                                className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-muted)]"
+                              >
+                                {label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {adjacencyMatrix.map((row, i) => {
+                            const rowLabel = adjacencyHeaders[i] ?? String(i + 1);
+                            return (
+                              <tr key={rowLabel}>
+                                <th className="border border-[var(--color-borders)] bg-[var(--color-panel)] px-3 py-2 text-left text-[var(--color-muted)]">
+                                  {rowLabel}
+                                </th>
+                                {row.map((value, j) => {
+                                  const displayValue =
+                                    i === j
+                                      ? "—"
+                                      : value == null
+                                      ? ""
+                                      : String(value);
+                                  return (
+                                    <td
+                                      key={`${i}-${j}`}
+                                      className="border-2 border-[var(--color-borders)] px-0 py-0 text-center font-mono text-sm"
+                                    >
+                                      {i === j ? (
+                                        <div className="flex items-center justify-center px-3 py-2 text-[var(--color-muted)]">
+                                          —
+                                        </div>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          value={displayValue}
+                                          onChange={(e) =>
+                                            onAdjacencyCellChange(i, j, e.target.value)
+                                          }
+                                          className="w-full border-0 bg-[var(--color-panel)] px-3 py-2 text-center text-[var(--color-tab-input-text)] outline-none focus:bg-[var(--color-panel)] focus:ring-2 focus:ring-[var(--color-accent)]"
+                                          min="0"
+                                          step="1"
+                                        />
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div> ???
+              </div>
             </div>
           </section>
         </div>
